@@ -68,7 +68,7 @@ a VCU that has gone quiet says nothing about who holds the vehicle now.
 
 `Abnormal` is also the state a partial handover passes through, and the one a
 VCU restart lands in (`BRK` and `Drv` come up `Invalid` until a brake-pedal
-press; see `docs/roadmaps/2-vehicle-interface-testing.md`).
+press).
 
 ## TX FSM
 
@@ -211,8 +211,8 @@ behaviour, and they constrain what command values are actually honoured.
   below ~30 Hz. `tx_rate_hz` defaults to 100 Hz. (The manual's reference to
   "msg ID 0x48" is the rolling-counter bit offset, 48, within `0x43F`.)
 - **CAN bus**: `can0`, 500 kbit/s, sample point 87.5 %, **standard** IDs (not
-  CAN FD). Bring the link up with `scripts/setup-physical-can.sh` (see the NAS
-  VCU-manual folder for the vendor copy).
+  CAN FD). The superproject's
+  `scripts/hardware/can/setup-orin-can0.sh` brings the link up on the orin.
 
 ## Longitudinal command mapping
 
@@ -252,20 +252,19 @@ the launch passes to the node.
 Tracked gaps against the vendor manual. See `CHANGELOG.md` for what has already
 been aligned.
 
-- **Checksum is stubbed.** `Veh_Chksum` (and the other `*_Chksum` fields)
-  algorithm is not provided by Turing Drive — every TX frame currently transmits
-  `0` (`checksum_stub()` in `src/dbc.rs`). If the VCU validates the checksum,
-  frames will be rejected and the vehicle will not move. **Blocker for
-  real-vehicle bring-up; confirm with the vendor whether the field is enforced.**
+- **Checksum is always 0.** Turing Drive has not given us the algorithm for
+  `Veh_Chksum` and the other `*_Chksum` fields (`checksum_stub()` in `src/dbc.rs`).
+  The VCU accepts frames with checksum 0, verified on the cart on 2026-10-22. Check
+  again after a VCU firmware update.
 - **Segmented-brake dead-zone not remapped.** Deceleration requests below
   `1.2 m/s²` produce no braking on ROOTS, so gentle planner stops coast.
   Requests under `decel_deadband_mps2` are dropped so they no longer cut the
   motor; those between it and `1.2 m/s²` are passed through unchanged. Lifting
   them into the active band is an open tuning decision that needs the vehicle;
   see [Longitudinal command mapping](#longitudinal-command-mapping).
-- **`can0` setup script** does not set the 87.5 % sample point explicitly
-  (`scripts/setup-physical-can.sh`). Acceptable on most controllers that default
-  to a compatible sample point, but worth pinning to match the vendor spec.
+- **CAN sample point.** The vendor manual gives 87.5 %; the superproject's
+  `scripts/hardware/can/setup-orin-can0.sh` sets 82.5 %. The bus works with it. Which
+  value to keep is open: https://github.com/NEWSLabNTU/2026-ntu-lsa/issues/22.
 
 ## Domain enums (mapped from DBC `VAL_` tables)
 
@@ -452,9 +451,27 @@ src/
 └── node.rs        # subs/pubs/service, timers, message conversion, diagnostics
 ```
 
+## Fault scenarios to test
+
+All run on a virtual bus against `mock_vcu`. A runner that scripts them is
+[open work](https://github.com/NEWSLabNTU/2026-ntu-lsa/issues/22).
+
+| # | Scenario | How | Expected |
+|---|---|---|---|
+| 1 | Engage, no control message | service call | `EngagedWaiting`, motor disabled |
+| 2 | Planner stops while driving | kill the player | `SafetyBrake` within `control_timeout_ms` |
+| 3 | Driver e-stop pressed and released | Bool publisher | `SafetyBrake` until a MANUAL request |
+| 4 | VCU fault | `mock_vcu --estop` | fault latched, engage refused |
+| 5 | CAN lost while driving | `ip link set vcan0 down` | `tx_failed`, then `SafetyBrake` |
+| 6 | Gear chatter | rapid `GearCommand` changes | one shift per `gear_change_margin_ms` |
+| 7 | Steering step | 0 to maximum | rate limited |
+| 8 | Speed set to 100 | publisher | clamped to `max_speed_mps` |
+| 9 | Stale speed report | `mock_vcu --drop-mtr` | speed unknown, no gear shift |
+| 10 | Engage again after a fault | MANUAL, then AUTONOMOUS | no immediate `SafetyBrake` |
+| 11 | Steering-only autonomy requested | service call | refused |
+| 12 | VCU goes silent | kill `mock_vcu` | `NOT_READY`, diagnostics stale |
+
 ## See also
 
-- `docs/roadmaps/2-vehicle-interface-hardening.md` — initial hardening pass
-  vs Autoware `pacmod_interface` reference.
-- `docs/roadmaps/2-vehicle-interface-fault-handling.md` — fault handling
-  follow-up (TX freshness, socket reopen, frame freshness diag).
+- [Vehicle interface tracking issue](https://github.com/NEWSLabNTU/2026-ntu-lsa/issues/22), with links to the original hardening and
+  fault-handling notes.
